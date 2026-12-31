@@ -27,8 +27,8 @@ package.json      Magpie 插件清单
 ## 依赖
 
 - Magpie（提供 plugin host / Bun 运行时）
-- Codex CLI（默认 `~/.local/bin/codex`；已在 codex-cli 0.180.0 测试）
-- `codex-universal-proxy`（默认 `~/.local/bin/codex-universal-proxy`）
+- Codex CLI（默认从 PATH 或 `~/.local/bin/codex`、`/usr/local/bin/codex`、`/usr/bin/codex` 自动查找；已用 codex-cli 0.180.0 测试）
+- `codex-universal-proxy`（默认从 PATH 或 `~/.local/bin/codex-universal-proxy`、`/usr/local/bin/codex-universal-proxy`、`/usr/bin/codex-universal-proxy` 自动查找）
 - Node.js（`mcp-server.mjs` / `tool-gate.mjs` 使用，默认 `node`，可通过 `PIRTEN_NODE_BIN` 指定绝对路径）
 - Pirten API Key
 
@@ -41,18 +41,19 @@ magpie plugin add /path/to/pirten-codex-bridge
 ```
 
 2. 打开 Magpie → 供应商 → `pirten-codex`，用 **Pirten API Key** 登录（可添加多个 Key）。
-3. 确认 `codex` 与 `codex-universal-proxy` 在默认路径，或设置环境变量：
+3. 安装 `codex` 和 `codex-universal-proxy`，只要它们在 PATH 里，或位于 `~/.local/bin` / `/usr/local/bin` / `/usr/bin`，插件会自动找到，无需手动配置路径。
+4. 首次启动代理时，插件会自动生成 `~/.codex-pirten-bridge/codex-universal-proxy/presets/pirten.toml`，默认上游为 `https://api.pirten.com/v1`；已有文件不会被覆盖。
+
+如需自定义位置，可设置环境变量：
 
 ```bash
-export PIRTEN_CODEX_BIN="$HOME/.local/bin/codex"
-export PIRTEN_PROXY_BIN="$HOME/.local/bin/codex-universal-proxy"
 export PIRTEN_CODEX_HOME="$HOME/.codex-pirten-bridge"
+export PIRTEN_CODEX_BIN="$(command -v codex)"
+export PIRTEN_PROXY_BIN="$(command -v codex-universal-proxy)"
 export PIRTEN_PROXY_PORT=11436
 export PIRTEN_PROXY_PRESET=pirten
 export PIRTEN_NODE_BIN="$(command -v node)"
 ```
-
-4. 确保 `codex-universal-proxy` 的 preset 已配置 Pirten 上游（默认 preset 名 `pirten`）。
 
 ## 插件 Options
 
@@ -60,15 +61,15 @@ export PIRTEN_NODE_BIN="$(command -v node)"
 
 ```json
 {
-  "compress_model": "group/deepseek-v4.1-flash-1017",
-  "compress_models": ["group/kimi-k3", "group/glm-5.3"],
+  "compress_model": "group/your-model-id",
+  "compress_models": [],
   "handoff_responses": 80,
   "handoff_tokens": 200000,
   "compress_threshold_chars": 100000
 }
 ```
 
-- `compress_model`：HANDOFF/自动压缩首选模型。
+- `compress_model`：可选，HANDOFF/自动压缩首选模型；不填则跳过自动压缩（直接发送完整历史）。
 - `compress_models`：可选，回退列表（数组或逗号分隔字符串）。
 - `handoff_responses`：助手+工具轮数阈值，默认 80。
 - `handoff_tokens`：上下文 token 阈值，默认 200000。
@@ -100,7 +101,7 @@ export PIRTEN_NODE_BIN="$(command -v node)"
 3. 安装 Node.js，确保 `node` 在 PATH 中，或设置 `PIRTEN_NODE_BIN` 为绝对路径。
 4. 在 `codex-universal-proxy` 中配置好 `pirten` preset（上游 `https://api.pirten.com/v1` 和模型目录）。
 5. 在 Magpie 的 `pirten-codex` 供应商中填入自己的 Pirten API Key；如使用压缩模型，把 `compress_model` 改成该电脑 Magpie 里实际存在的模型/路由组 ID。
-6. 其他电脑的 Magpie 里需要存在 `group/*` 路由组模型时，压缩 fallback 才可用；否则请通过 `compress_model` 指定可用模型。
+6. 其他电脑的 Magpie 里需要存在对应模型时，才配置 `compress_model`；不配置则不会自动压缩。
 
 Linux/macOS 兼容性最好。Windows 原生环境需要自行处理路径、TOML 转义和 Node 可执行文件路径；更推荐在 WSL 中运行，或使用与当前环境一致的 Linux 容器。
 

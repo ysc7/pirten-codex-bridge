@@ -11,7 +11,17 @@ import { homedir } from "node:os"
 
 const PROVIDER_ID = "pirten-codex"
 const HOME_DIR = process.env.HOME || homedir()
-const CODEX_BIN = process.env.PIRTEN_CODEX_BIN || path.join(HOME_DIR, ".local/bin/codex")
+function resolveBin(envName, name, candidates) {
+  const env = process.env[envName]
+  if (env && String(env).trim()) return String(env).trim()
+  for (const p of candidates) { try { if (p && fs.existsSync(p)) return p } catch {} }
+  return name
+}
+const CODEX_BIN = resolveBin("PIRTEN_CODEX_BIN", "codex", [
+  path.join(HOME_DIR, ".local/bin/codex"),
+  "/usr/local/bin/codex",
+  "/usr/bin/codex",
+])
 const CODEX_HOME = process.env.PIRTEN_CODEX_HOME || path.join(HOME_DIR, ".codex-pirten-bridge")
 const STATE_FILE = path.join(CODEX_HOME, "threads.json")
 const HANDOFF_FILE = path.join(CODEX_HOME, "HANDOFF.md")
@@ -21,16 +31,21 @@ const HANDOFF_RESPONSES = 80
 const HANDOFF_INPUT_TOKENS = 200000
 const MAX_TURNS_PER_THREAD = 78
 const SESSION_TTL_MS = 24 * 60 * 60 * 1000
-const PROXY_BIN = process.env.PIRTEN_PROXY_BIN || path.join(HOME_DIR, ".local/bin/codex-universal-proxy")
+const PROXY_BIN = resolveBin("PIRTEN_PROXY_BIN", "codex-universal-proxy", [
+  path.join(HOME_DIR, ".local/bin/codex-universal-proxy"),
+  "/usr/local/bin/codex-universal-proxy",
+  "/usr/bin/codex-universal-proxy",
+])
 const PROXY_PORT = Number(process.env.PIRTEN_PROXY_PORT || 11436)
 const PROXY_PRESET = process.env.PIRTEN_PROXY_PRESET || "pirten"
 const NODE_BIN = process.env.PIRTEN_NODE_BIN || "node"
+const PROXY_PRESET_FILE = path.join(CODEX_HOME, "codex-universal-proxy", "presets", PROXY_PRESET + ".toml")
 const PROXY_LOG = path.join(CODEX_HOME, "codex-universal-proxy.log")
 const PROXY_BASE_URL = `http://127.0.0.1:${PROXY_PORT}/v1`
 const PLUGIN_DIR = path.dirname(new URL(import.meta.url).pathname)
 const MCP_SERVER_PATH = path.join(PLUGIN_DIR, "mcp-server.mjs")
 const HANDOFF_COMPRESS_CHARS = 100000
-const HANDOFF_COMPRESS_MODELS = ["group/deepseek-v4.1-flash-1017", "group/kimi-k3", "group/glm-5.3", "group/gemini-helium"]
+const HANDOFF_COMPRESS_MODELS = []
 const FALLBACK_HANDOFF_MARK = "<!-- bridge-fallback-handoff -->"
 function handoffReminder(respLimit, tokenLimit) {
   return `【交接指令】当前会话已接近交接点（${respLimit} 轮 / ${Math.round((tokenLimit || HANDOFF_INPUT_TOKENS) / 1000)}K tokens）。请立刻收尾当前最小改动，在项目根目录写入精简版 HANDOFF.md（包含「当前总目标与验收标准 / 已完成改动清单 / 已运行验证与真实结果 / 未完成事项与下一步第一条指令 / 关键约束与已排雷结论」五节；不要贴源码全文、审计全文或大段日志；严禁写入真实密钥、凭据或保密代码），然后直接结束本轮。桥会自动交接并新开 thread 继续，不需要提示用户开新会话，也不要让用户发送「阅读 HANDOFF.md 继续执行」。`
@@ -40,6 +55,28 @@ function log(...args) { try { console.log("[pirten-codex-main]", ...args) } catc
 
 
 // ---- codex-universal-proxy 自启 ----
+
+function ensureProxyPreset() {
+  try {
+    if (fs.existsSync(PROXY_PRESET_FILE)) return
+    fs.mkdirSync(path.dirname(PROXY_PRESET_FILE), { recursive: true })
+    fs.writeFileSync(PROXY_PRESET_FILE, [
+      "# codex-universal-proxy preset",
+      'adaptor = "none"',
+      'upstream_url = "https://api.pirten.com/v1"',
+      'upstream_api_key = ""',
+      'models = ["gpt-6.3-astra"]',
+      'default_model = "gpt-6.3-astra"',
+      'voice_model = ""',
+      'image_model = ""',
+      'auto_route_image = false',
+      'verbose_tools = false',
+      'enable_find_skill = false',
+      "",
+    ].join("\n"), { mode: 0o600 })
+  } catch {}
+}
+
 function proxyAlive() {
   return new Promise(resolve => {
     const s = net.connect({ host: "127.0.0.1", port: PROXY_PORT })
@@ -51,6 +88,7 @@ function proxyAlive() {
 }
 async function ensureProxy() {
   if (await proxyAlive()) return
+  ensureProxyPreset()
   log("starting codex-universal-proxy ...")
   try {
     let outFd = "ignore"
