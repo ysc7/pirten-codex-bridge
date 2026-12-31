@@ -1,50 +1,128 @@
 # pirten-codex-bridge
 
-把 Magpie 的请求交给本机 **Codex CLI** 执行，再经 `codex-universal-proxy` 发往 Pirten 的 Magpie provider 插件。
+一个 **Magpie provider 插件**：把 Magpie 收到的请求交给本机 **Codex CLI** 执行，再经 `codex-universal-proxy` 发往 Pirten。
 
-> 适合已经安装 Codex CLI、`codex-universal-proxy`，并希望用 Magpie 统一管理 Pirten API Key、路由组、压缩模型和长会话交接的场景。
+它解决的不是“再写一个 API 转发”，而是让 Magpie 能复用 **Codex CLI 的会话、工具调用和长任务能力**，同时把 API Key、多账号、压缩模型、交接和代理守护都放在 Magpie 里管理。
 
-## 功能
-
-- **Provider 接入**：在 Magpie 中注册 `pirten-codex`，模型 `gpt-6.3-astra`。
-- **Codex CLI 会话复用**：按 Magpie 会话复用 Codex thread，支持工具调用、流式输出、tool_result 续跑。
-- **ide_tools MCP 工具桥**：把 Codex 的 `mcpServer/elicitation` 工具调用转成客户端工具调用，支持 shell / patch / read_file 等。
-- **自动交接**：按 80 轮 / 200K tokens 阈值提醒并自动新开 Codex thread；优先读取项目 `HANDOFF.md`，读不到时用压缩模型生成真实摘要。
-- **压缩模型**：通过插件 Options 的 `compress_model` 指定路由组模型（如 `group/deepseek-v4.1-flash-1017`），支持 `compress_models` 回退列表。
-- **多 API Key 账号**：使用 Magpie 的供应商账号机制，可为 `pirten-codex` 添加多个 API Key，按 Magpie 的顺序/首选/失败切换使用。
-- **代理守护**：每 60 秒检查 `codex-universal-proxy`，掉线自动拉起；代理日志写入 `CODEX_HOME/codex-universal-proxy.log`。
-- **错误透传**：把上游 403/429 的真实原因带给客户端，而不是只返回笼统 502。
-
-## 目录
+## 它做了什么
 
 ```text
-index.mjs         插件主体（provider + auth + 交接/压缩/代理守护）
-mcp-server.mjs    ide_tools MCP server（由 Codex CLI 启动）
-tool-gate.mjs     Codex PreToolUse hook：只允许 ide_tools MCP 工具
-package.json      Magpie 插件清单
+客户端（Cherry Studio / OpenCode / 其他 OpenAI/Anthropic 客户端）
+        │
+        ▼
+Magpie gateway
+        │
+        ▼
+pirten-codex 插件
+        │  Codex app-server 协议
+        ▼
+Codex CLI
+        │  HTTP
+        ▼
+codex-universal-proxy (默认 127.0.0.1:11436)
+        │
+        ▼
+api.pirten.com
 ```
 
-## 依赖
+### 1. Provider 接入
+- 在 Magpie 中注册供应商 `pirten-codex`。
+- 默认模型：`gpt-6.3-astra`（显示名 `Pirten GPT-6.3 Astra (Codex CLI)`）。
+- 支持 **OpenAI Chat Completions**、**OpenAI Responses**、**Anthropic Messages** 三种请求格式。
+- 支持流式（SSE）和非流式响应。
 
-- Magpie（提供 plugin host / Bun 运行时）
-- Codex CLI（默认从 PATH 或 `~/.local/bin/codex`、`/usr/local/bin/codex`、`/usr/bin/codex` 自动查找；已用 codex-cli 0.180.0 测试）
-- `codex-universal-proxy`（默认从 PATH 或 `~/.local/bin/codex-universal-proxy`、`/usr/local/bin/codex-universal-proxy`、`/usr/bin/codex-universal-proxy` 自动查找）
-- Node.js（`mcp-server.mjs` / `tool-gate.mjs` 使用，默认 `node`，可通过 `PIRTEN_NODE_BIN` 指定绝对路径）
-- Pirten API Key
+### 2. Codex CLI 会话
+- 按 Magpie 会话（`session` / 会话头 / 请求内容）复用 Codex thread。
+- 自动检测过期会话并新开 thread。
+- 支持 Codex 的 `turn`、`tool`、`tool_result` 续跑和长任务多轮执行。
+- 会话状态保存在 `$PIRTEN_CODEX_HOME/threads.json`。
+
+### 3. 工具调用桥
+- Codex 通过 `ide_tools` MCP server 发起工具调用。
+- 插件把 `mcpServer/elicitation` 工具请求转换成客户端可执行的 `tool_call`。
+- 客户端执行 shell / patch / read_file 等工具后，把 `tool_result` 回传给 Codex。
+- `tool-gate.mjs` 作为 Codex `PreToolUse` hook，只允许 `ide_tools` 相关工具，避免 Codex 在本机直接执行其他命令。
+
+### 4. 自动交接（长会话）
+- 达到 `handoff_responses`（默认 80 轮）或 `handoff_tokens`（默认 200K）时：
+  - 先向当前轮注入交接提醒；
+  - 需要切换时写入/读取 `HANDOFF.md`；
+  - 自动新开 Codex thread 并注入交接内容继续执行。
+- 交接内容优先级：
+  1. 工作区已有的 `HANDOFF.md`；
+  2. 用压缩模型从完整历史生成的摘要；
+  3. 以上都不可用时回退到模板。
+- 默认在上下文达到阈值的约 82% 时追加中途提醒。
+
+### 5. 压缩模型
+- 通过插件 Options 的 `compress_model` 指定压缩/交接摘要模型。
+- `compress_models` 可配置回退列表。
+- 新会话历史超过 `compress_threshold_chars`（默认 100K 字符）时自动压缩。
+- 不配置 `compress_model` 时跳过自动压缩，直接发送完整历史。
+
+### 6. 多 API Key 账号
+- 使用 Magpie 的供应商账号机制。
+- 在「供应商 → pirten-codex」里可以添加多个 API Key。
+- 按 Magpie 的账号顺序、首选和失败切换逻辑使用；一个 Key 失败时可切到下一个。
+- 不保存、不读取 Pirten 官网的 `refresh_token` / `auth_token`。
+
+### 7. 代理守护
+- 插件启动时检查 `codex-universal-proxy`，未运行则自动拉起。
+- 每 60 秒做一次存活检查，掉线自动重启。
+- 代理 stdout/stderr 写入 `$PIRTEN_CODEX_HOME/codex-universal-proxy.log`。
+- 首次启动会自动生成默认 preset：
+  `$PIRTEN_CODEX_HOME/codex-universal-proxy/presets/pirten.toml`
+  默认上游 `https://api.pirten.com/v1`；已有文件不会覆盖。
+
+### 8. 错误透传
+- 上游 403/429 等错误会把真实原因带给客户端（例如账号暂停、额度用完、客户端不支持），而不是只返回笼统的 502。
+- Codex 重试期间也会保留最后一次错误详情。
+
+### 9. 桥状态
+- 每个响应末尾会附加一段状态块，包含：
+  - 当前会话、thread、客户端、工作目录；
+  - 模型、key 尾号；
+  - 助手+工具轮数、用户消息数、请求次数；
+  - 上下文 token 用量和剩余；
+  - 本地达标估算；
+  - 下一消息行为、交接状态、最后活跃时间。
+- 状态块只用于调试/观察，不影响模型内容。
 
 ## 安装
 
-1. 把本目录放到 Magpie 的插件目录，或在 Magpie 中通过路径添加：
+### 方式 A：Magpie 直接安装
+
+```bash
+magpie plugin add github:ysc7/pirten-codex-bridge
+```
+
+### 方式 B：下载 Release ZIP
+
+1. 打开 Release 页面下载 `pirten-codex-bridge-0.1.0.zip`。
+2. 解压后把 `pirten-codex-bridge` 目录放到 Magpie 的插件目录。
+3. 在 Magpie 里启用插件。
+
+### 方式 C：本地路径安装
 
 ```bash
 magpie plugin add /path/to/pirten-codex-bridge
 ```
 
-2. 打开 Magpie → 供应商 → `pirten-codex`，用 **Pirten API Key** 登录（可添加多个 Key）。
-3. 安装 `codex` 和 `codex-universal-proxy`，只要它们在 PATH 里，或位于 `~/.local/bin` / `/usr/local/bin` / `/usr/bin`，插件会自动找到，无需手动配置路径。
-4. 首次启动代理时，插件会自动生成 `~/.codex-pirten-bridge/codex-universal-proxy/presets/pirten.toml`，默认上游为 `https://api.pirten.com/v1`；已有文件不会被覆盖。
+安装后打开 Magpie → **供应商 → pirten-codex**，用 **Pirten API Key** 登录。
 
-如需自定义位置，可设置环境变量：
+## 依赖
+
+| 依赖 | 说明 |
+|---|---|
+| Magpie | 需要支持 provider 插件和 plugin host |
+| Codex CLI | 默认从 `PATH` 或 `~/.local/bin/codex`、`/usr/local/bin/codex`、`/usr/bin/codex` 查找；已用 `codex-cli 0.180.0` 测试 |
+| `codex-universal-proxy` | 默认从 `PATH` 或 `~/.local/bin`、`/usr/local/bin`、`/usr/bin` 查找 |
+| Node.js | `mcp-server.mjs` / `tool-gate.mjs` 使用；默认 `node`，可用 `PIRTEN_NODE_BIN` 指定 |
+| Pirten API Key | 在 Magpie 供应商页登录，不要写进仓库 |
+
+## 环境变量（可选）
+
+不设置时插件会自动查找；需要自定义时再设置：
 
 ```bash
 export PIRTEN_CODEX_HOME="$HOME/.codex-pirten-bridge"
@@ -69,49 +147,40 @@ export PIRTEN_NODE_BIN="$(command -v node)"
 }
 ```
 
-- `compress_model`：可选，HANDOFF/自动压缩首选模型；不填则跳过自动压缩（直接发送完整历史）。
-- `compress_models`：可选，回退列表（数组或逗号分隔字符串）。
-- `handoff_responses`：助手+工具轮数阈值，默认 80。
-- `handoff_tokens`：上下文 token 阈值，默认 200000。
-- `compress_threshold_chars`：新会话历史超过该字符数时触发自动压缩，默认 100000。
+| 字段 | 默认 | 说明 |
+|---|---|---|
+| `compress_model` | 空 | HANDOFF/自动压缩首选模型；不填则跳过自动压缩 |
+| `compress_models` | `[]` | 可选回退列表（数组或逗号分隔字符串） |
+| `handoff_responses` | `80` | 助手+工具轮数阈值 |
+| `handoff_tokens` | `200000` | 上下文 token 阈值 |
+| `compress_threshold_chars` | `100000` | 新会话历史超过该字符数时触发自动压缩 |
 
-## 工作方式
+> `compress_model` 的值必须是目标 Magpie 里实际存在的模型或路由组 ID，例如 `group/deepseek-v4.1-flash-1017`；不同电脑的路由组可能不同。
 
-```text
-客户端 → Magpie gateway → pirten-codex 插件
-                              ↓
-                       Codex CLI app-server
-                              ↓
-                  codex-universal-proxy (127.0.0.1:11436)
-                              ↓
-                         api.pirten.com
+## 已知限制
+
+- **不包含官网账号登录**：只支持 API Key；不处理 Pirten 官网的登录/通过率/refresh_token。
+- **Magpie 网关脱敏看不到 Codex 直连段**：Codex CLI → `codex-universal-proxy` 是直连，Magpie 的网关脱敏/中间件无法覆盖这一段。
+- **Pirten 平台限制**：请遵守 Pirten 的单会话调用次数、上下文长度和通过率规则；避免短会话刷量或频繁探测。
+- **跨平台**：Linux/macOS 兼容性最好；Windows 原生环境需要自行处理路径、TOML 转义和 Node 路径，建议 WSL 或 Linux 容器。
+- **Codex 版本**：依赖 Codex app-server 协议，已测试 `codex-cli 0.180.0`；其他版本可能需要适配。
+- **工具结果大小**：目前不对 tool_result 做截断，超大输出会快速消耗上下文并触发交接。
+
+## 开发
+
+```bash
+# 语法/打包检查（需要 Bun）
+bun build index.mjs --outfile /tmp/pirten-check.mjs
 ```
 
-- 客户端请求进入 Magpie 后，插件把消息转换成 Codex app-server 协议。
-- 工具调用通过 `mcp-server.mjs` 暴露给客户端；客户端执行后回传 tool_result。
-- 达到交接阈值时，插件写入/读取 `HANDOFF.md`，并新开 Codex thread 续跑。
-- 代理日志：`$PIRTEN_CODEX_HOME/codex-universal-proxy.log`。
+核心文件：
 
-## 在其他电脑上使用
-
-可以，但需要满足以下条件：
-
-1. 目标电脑安装 Magpie（桌面版或 Docker 版，需支持 provider 插件和 plugin host）。
-2. 安装 Codex CLI 和 `codex-universal-proxy`，并确保路径与默认值一致，或用环境变量覆盖。
-3. 安装 Node.js，确保 `node` 在 PATH 中，或设置 `PIRTEN_NODE_BIN` 为绝对路径。
-4. 在 `codex-universal-proxy` 中配置好 `pirten` preset（上游 `https://api.pirten.com/v1` 和模型目录）。
-5. 在 Magpie 的 `pirten-codex` 供应商中填入自己的 Pirten API Key；如使用压缩模型，把 `compress_model` 改成该电脑 Magpie 里实际存在的模型/路由组 ID。
-6. 其他电脑的 Magpie 里需要存在对应模型时，才配置 `compress_model`；不配置则不会自动压缩。
-
-Linux/macOS 兼容性最好。Windows 原生环境需要自行处理路径、TOML 转义和 Node 可执行文件路径；更推荐在 WSL 中运行，或使用与当前环境一致的 Linux 容器。
-
-## 注意事项
-
-- **不要把 API Key 提交到仓库**：密钥应保存在 Magpie 的 `plugin-auth.json` 中，不要写进代码或 Options。
-- **Pirten 平台限制**：Pirten 有单会话调用次数、上下文长度和通过率约束；请按官方规则使用，避免短会话刷量或频繁探测。
-- **网关脱敏覆盖范围**：Codex CLI 到 `codex-universal-proxy` 是直连，Magpie 网关的脱敏/中间件看不到这一段；如需脱敏，请自行在请求上游前处理。
-- **本插件不做官网账号登录**：只使用 API Key；不读取/保存 Pirten 官网 `refresh_token`/`auth_token`。
-- **跨平台**：默认路径基于 `$HOME`，可通过环境变量覆盖；Windows 下建议在 WSL/Linux 环境运行，或自行调整路径与 Node 调用方式。
+```text
+index.mjs        插件主体
+mcp-server.mjs   ide_tools MCP server
+tool-gate.mjs    Codex PreToolUse hook
+package.json     Magpie 插件清单
+```
 
 ## 许可证
 
