@@ -822,30 +822,33 @@ async function handleFetch(fi, init = {}, keyOverride, getOption, accountRefresh
     const lim = tokenLimit
     const remain = Math.max(0, lim - tok)
     const okA = (assistantTurns + toolCalls) >= 15, okU = ut >= 2
-    let verdict
-    if (okA && okU) verdict = "预计合格（助手 ≥15 ✓ · 用户 ≥2 ✓）"
-    else {
-      const parts = []
-      if (!okA) parts.push(`还差 ${Math.max(0, 15 - resp)} 轮助手/工具`)
-      if (!okU) parts.push(`还差 ${Math.max(0, 2 - ut)} 轮用户消息`)
-      verdict = `未达标（${parts.join("，")}）`
-    }
-    const next = stt.needsHandoff ? "将新开 thread（已交接）" : `续接本会话（thread ${String(stt.threadId || "").slice(0, 8)}）`
-    const hoExists = fs.existsSync(handoffFileFor(skey))
+    const passed = okA && okU
+    const ratio = lim > 0 ? Math.min(1, tok / lim) : 0
+    const filled = Math.max(0, Math.min(10, Math.round(ratio * 10)))
+    const bar = "█".repeat(filled) + "░".repeat(10 - filled)
+    const verdict = passed
+      ? `✅ 预计合格（助手+工具 ${assistantTurns + toolCalls} ≥15 · 用户 ${ut} ≥2）`
+      : `⚠️ 未达标（${[
+          !okA ? `助手+工具还差 ${Math.max(0, 15 - (assistantTurns + toolCalls))}` : "",
+          !okU ? `用户还差 ${Math.max(0, 2 - ut)}` : "",
+        ].filter(Boolean).join("，")}）`
+    const next = stt.needsHandoff
+      ? `🔁 自动新开 thread · HANDOFF ${fs.existsSync(handoffFileFor(skey)) ? "已就绪" : "无"}`
+      : `↩️ 续接当前 thread · ${String(stt.threadId || "").slice(0, 8)}`
     const last = stt.at ? shanghaiTime(stt.at) : "—"
+    const shortKey = skey.length > 18 ? skey.slice(0, 18) + "…" : skey
+    const name = convName ? (convName.length > 42 ? convName.slice(0, 42) + "…" : convName) : "—"
+    const overflow = tok > lim ? ` · 超出 ${(tok - lim) / 1000 | 0}K` : ""
     return [
-      "━━━━━━━━━━━━━━━━━━━━",
-      "【桥状态】",
-      `会话：${skey} · thread ${String(stt.threadId || "").slice(0, 8)} · ${convClient || "unknown"} · ${convWd || "—"}`,
-      `会话名：${convName || "—"}`,
-      `模型：${model} · key: …${String(key || "").slice(-4)}`,
-      `累计：用户 ${ut} 轮 · 助手 ${assistantTurns} 轮 · 工具调用 ${toolCalls} 轮 · 请求 ${stt.count || 0} 次`,
-      `上下文：${(tok / 1000).toFixed(1)}K / ${(lim / 1000).toFixed(0)}K tokens（剩余 ${(remain / 1000).toFixed(1)}K）`,
-      `达标估算：${verdict}`,
-      `下一消息：${next}`,
-      `交接状态：needsHandoff=${Boolean(stt.needsHandoff)} · HANDOFF ${hoExists ? "存在" : "无"}`,
-      `最后活跃：${last}`,
-      "━━━━━━━━━━━━━━━━━━━━",
+      "> **🛰 桥状态**",
+      `> - **会话** \`${convClient || "unknown"}\` · \`thread ${String(stt.threadId || "").slice(0, 8)}\` · \`${shortKey}\``,
+      `> - **名称** ${name}`,
+      `> - **模型** \`${model}\` · key \`…${String(key || "").slice(-4)}\``,
+      `> - **本 thread** 用户 ${ut} · 助手 ${assistantTurns} · 工具 ${toolCalls} · 请求 ${stt.count || 0}`,
+      `> - **上下文** \`${bar}\` ${(tok / 1000).toFixed(1)}K / ${(lim / 1000).toFixed(0)}K（剩余 ${(remain / 1000).toFixed(1)}K${overflow}）`,
+      `> - **判定** ${verdict}`,
+      `> - **下一消息** ${next}`,
+      `> 最后活跃 ${last}`,
     ].join("\n")
   }
   const effCwd = (() => { try { if (workDir && fs.existsSync(workDir) && fs.statSync(workDir).isDirectory()) return workDir } catch {} return CODEX_HOME })()
