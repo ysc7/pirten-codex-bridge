@@ -27,9 +27,9 @@ package.json      Magpie 插件清单
 ## 依赖
 
 - Magpie（提供 plugin host / Bun 运行时）
-- Codex CLI（默认 `~/.local/bin/codex`）
+- Codex CLI（默认 `~/.local/bin/codex`；已在 codex-cli 0.180.0 测试）
 - `codex-universal-proxy`（默认 `~/.local/bin/codex-universal-proxy`）
-- Node.js（`mcp-server.mjs` / `tool-gate.mjs` 使用）
+- Node.js（`mcp-server.mjs` / `tool-gate.mjs` 使用，默认 `node`，可通过 `PIRTEN_NODE_BIN` 指定绝对路径）
 - Pirten API Key
 
 ## 安装
@@ -49,6 +49,7 @@ export PIRTEN_PROXY_BIN="$HOME/.local/bin/codex-universal-proxy"
 export PIRTEN_CODEX_HOME="$HOME/.codex-pirten-bridge"
 export PIRTEN_PROXY_PORT=11436
 export PIRTEN_PROXY_PRESET=pirten
+export PIRTEN_NODE_BIN="$(command -v node)"
 ```
 
 4. 确保 `codex-universal-proxy` 的 preset 已配置 Pirten 上游（默认 preset 名 `pirten`）。
@@ -89,6 +90,19 @@ export PIRTEN_PROXY_PRESET=pirten
 - 工具调用通过 `mcp-server.mjs` 暴露给客户端；客户端执行后回传 tool_result。
 - 达到交接阈值时，插件写入/读取 `HANDOFF.md`，并新开 Codex thread 续跑。
 - 代理日志：`$PIRTEN_CODEX_HOME/codex-universal-proxy.log`。
+
+## 在其他电脑上使用
+
+可以，但需要满足以下条件：
+
+1. 目标电脑安装 Magpie（桌面版或 Docker 版，需支持 provider 插件和 plugin host）。
+2. 安装 Codex CLI 和 `codex-universal-proxy`，并确保路径与默认值一致，或用环境变量覆盖。
+3. 安装 Node.js，确保 `node` 在 PATH 中，或设置 `PIRTEN_NODE_BIN` 为绝对路径。
+4. 在 `codex-universal-proxy` 中配置好 `pirten` preset（上游 `https://api.pirten.com/v1` 和模型目录）。
+5. 在 Magpie 的 `pirten-codex` 供应商中填入自己的 Pirten API Key；如使用压缩模型，把 `compress_model` 改成该电脑 Magpie 里实际存在的模型/路由组 ID。
+6. 其他电脑的 Magpie 里需要存在 `group/*` 路由组模型时，压缩 fallback 才可用；否则请通过 `compress_model` 指定可用模型。
+
+Linux/macOS 兼容性最好。Windows 原生环境需要自行处理路径、TOML 转义和 Node 可执行文件路径；更推荐在 WSL 中运行，或使用与当前环境一致的 Linux 容器。
 
 ## 注意事项
 

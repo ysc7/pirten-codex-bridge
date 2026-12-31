@@ -24,6 +24,7 @@ const SESSION_TTL_MS = 24 * 60 * 60 * 1000
 const PROXY_BIN = process.env.PIRTEN_PROXY_BIN || path.join(HOME_DIR, ".local/bin/codex-universal-proxy")
 const PROXY_PORT = Number(process.env.PIRTEN_PROXY_PORT || 11436)
 const PROXY_PRESET = process.env.PIRTEN_PROXY_PRESET || "pirten"
+const NODE_BIN = process.env.PIRTEN_NODE_BIN || "node"
 const PROXY_LOG = path.join(CODEX_HOME, "codex-universal-proxy.log")
 const PROXY_BASE_URL = `http://127.0.0.1:${PROXY_PORT}/v1`
 const PLUGIN_DIR = path.dirname(new URL(import.meta.url).pathname)
@@ -82,7 +83,7 @@ function ensureConfig(key) {
     `matcher = ".*"`,
     `[[hooks.PreToolUse.hooks]]`,
     `type = "command"`,
-    `command = "/usr/local/bin/node ${MCP_SERVER_PATH.replace("mcp-server.mjs", "tool-gate.mjs")}"`,
+    `command = "${NODE_BIN} ${MCP_SERVER_PATH.replace("mcp-server.mjs", "tool-gate.mjs")}"`,
   ].join("\n")
   const content = [
     `model_provider = "PirtenDirect"`,
@@ -101,7 +102,7 @@ function ensureConfig(key) {
     `env_key = "PIRTEN_BRIDGE_KEY"`,
     ``,
     `[mcp_servers.ide_tools]`,
-    `command = "/usr/local/bin/node"`,
+    `command = "${NODE_BIN}"`,
     `args = ["${MCP_SERVER_PATH}"]`,
     envBlock,
   ].join("\n") + "\n"
