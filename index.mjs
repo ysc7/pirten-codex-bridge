@@ -346,7 +346,7 @@ async function buildRealHandoff(fullPrompt, compressModels, skey) {
 }
 
 async function summarizeHistory(historyText, models) {
-  const sys = "你是对话交接压缩器。把用户提供的对话历史压缩成 Markdown 格式的 HANDOFF.md，必须包含以下 5 节：\n## 1. 当前总目标与验收标准\n## 2. 已完成改动清单\n## 3. 已运行验证与真实结果\n## 4. 未完成事项与下一步第一条指令\n## 5. 关键约束与已排雷结论\n要求：保留具体文件路径、命令、测试结果、错误摘要和下一步；不要编造未发生的事；不要包含任何密钥/密码/令牌；只输出 Markdown 正文。"
+  const sys = "你是对话交接压缩器。把用户提供的对话历史压缩成 Markdown 格式的 HANDOFF.md，必须包含以下 5 节：\n## 1. 当前总目标与验收标准\n## 2. 已完成改动清单\n## 3. 已运行验证与真实结果\n## 4. 未完成事项与下一步第一条指令\n## 5. 关键约束与已排雷结论\n要求：保留具体文件路径、命令、测试结果、错误摘要和下一步；不要编造未发生的事；不要包含任何密钥/密码/令牌；只输出 Markdown 正文。如果用户在最近几轮改变了目标或方向，必须以最新方向为准，在「当前总目标与验收标准」中明确写“方向已变更”，旧目标只能作为已废弃/历史背景，不能继续作为下一步指令。"
   let input = historyText
   if (input.length > 1500000) input = input.slice(0, 750000) + "\n\n[...中间省略...]\n\n" + input.slice(-750000)
   const list = Array.isArray(models) && models.length ? models : HANDOFF_COMPRESS_MODELS
