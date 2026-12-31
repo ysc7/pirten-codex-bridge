@@ -1,0 +1,10 @@
+node_modules/
+*.bak
+*.log
+*.jsonl
+quality.json
+threads.json
+HANDOFF*.md
+.env
+.env.*
+.DS_Store

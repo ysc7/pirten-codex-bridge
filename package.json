@@ -1,0 +1,16 @@
+{
+  "name": "pirten-codex-bridge",
+  "version": "0.1.0",
+  "type": "module",
+  "description": "Magpie provider plugin that routes requests through a local Codex CLI and codex-universal-proxy to Pirten",
+  "main": "./index.mjs",
+  "license": "MIT",
+  "keywords": [
+    "magpie",
+    "magpie-plugin",
+    "pirten",
+    "codex",
+    "codex-cli",
+    "provider"
+  ]
+}
