@@ -297,6 +297,18 @@ function isFallbackHandoff(text) {
   return !text || text.includes(FALLBACK_HANDOFF_MARK) || text.includes("桥自动交接，生成于") || text.includes("上一会话已通过 ide_tools")
 }
 
+function readWorkspaceHandoff(workDir) {
+  if (!workDir) return ""
+  try {
+    const f = path.join(workDir, "HANDOFF.md")
+    if (fs.existsSync(f)) {
+      const t = fs.readFileSync(f, "utf8")
+      if (t.trim() && !isFallbackHandoff(t)) return t
+    }
+  } catch {}
+  return ""
+}
+
 // 优先用压缩模型从完整对话历史生成真实交接；失败返回空串，由调用方回退模板。
 async function buildRealHandoff(fullPrompt, compressModels, skey) {
   if (!fullPrompt || fullPrompt.length < 400) return ""
@@ -852,7 +864,8 @@ async function handleFetch(fi, init = {}, keyOverride, getOption, accountRefresh
     curSrv.events = []
 
     async function switchToNewThread(eventsForHandoff) {
-      let ho = await buildRealHandoff(fullPrompt, compressModels, skey)
+      let ho = readWorkspaceHandoff(workDir)
+      if (!ho) ho = await buildRealHandoff(fullPrompt, compressModels, skey)
       if (!ho) ho = writeHandoffFile(body, proto, eventsForHandoff, skey, tokenLimit)
       try { curSrv.close() } catch {}
       liveTurns.delete(skey); pendingToolCalls.delete(skey)
