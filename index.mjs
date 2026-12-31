@@ -259,6 +259,28 @@ function countResponses(events) {
   return n
 }
 
+function countAssistant(events) {
+  let n = 0
+  for (const ev of events || []) {
+    if (ev.method === "item/completed") {
+      const t = ev.params?.item?.type
+      if (t === "agentMessage" || t === "assistantMessage") n++
+    }
+  }
+  return n
+}
+
+function countToolCalls(events) {
+  let n = 0
+  for (const ev of events || []) {
+    if (ev.method === "item/completed") {
+      const t = ev.params?.item?.type
+      if (t === "mcpToolCall" || t === "commandExecution") n++
+    }
+  }
+  return n
+}
+
 function shanghaiTime(ms) {
   // 固定 UTC+8（上海时间），不依赖容器本机时区
   const d = new Date(Number(ms) + 8 * 3600 * 1000)
@@ -793,11 +815,13 @@ async function handleFetch(fi, init = {}, keyOverride, getOption, accountRefresh
   function buildStatus() {
     const stt = loadState()[skey] || {}
     const resp = stt.responses || 0
-    const ut = countUserTurns(body, proto)
+    const assistantTurns = Number.isFinite(stt.assistantTurns) ? stt.assistantTurns : resp
+    const toolCalls = Number.isFinite(stt.toolCalls) ? stt.toolCalls : 0
+    const ut = Number.isFinite(stt.userTurns) ? stt.userTurns : countUserTurns(body, proto)
     const tok = stt.inputTokens || 0
     const lim = tokenLimit
     const remain = Math.max(0, lim - tok)
-    const okA = resp >= 15, okU = ut >= 2
+    const okA = (assistantTurns + toolCalls) >= 15, okU = ut >= 2
     let verdict
     if (okA && okU) verdict = "预计合格（助手 ≥15 ✓ · 用户 ≥2 ✓）"
     else {
@@ -815,7 +839,7 @@ async function handleFetch(fi, init = {}, keyOverride, getOption, accountRefresh
       `会话：${skey} · thread ${String(stt.threadId || "").slice(0, 8)} · ${convClient || "unknown"} · ${convWd || "—"}`,
       `会话名：${convName || "—"}`,
       `模型：${model} · key: …${String(key || "").slice(-4)}`,
-      `累计：助手+工具 ${resp} 轮 · 用户消息 ${ut} 轮 · 请求 ${stt.count || 0} 次`,
+      `累计：用户 ${ut} 轮 · 助手 ${assistantTurns} 轮 · 工具调用 ${toolCalls} 轮 · 请求 ${stt.count || 0} 次`,
       `上下文：${(tok / 1000).toFixed(1)}K / ${(lim / 1000).toFixed(0)}K tokens（剩余 ${(remain / 1000).toFixed(1)}K）`,
       `达标估算：${verdict}`,
       `下一消息：${next}`,
@@ -844,10 +868,11 @@ async function handleFetch(fi, init = {}, keyOverride, getOption, accountRefresh
 
   // --- 续跑：客户端带 tool_result 回来 ---
   if (live && results.length) {
+    userDelta = 0
     await ensureProxy()
     let curSrv = live.srv, curThread = live.threadId, curPending = live.pending
     let curLive = live
-    let recStart = loadState()[skey] || { responses: 0, inputTokens: 0, count: 0 }
+    let recStart = loadState()[skey] || { responses: 0, inputTokens: 0, count: 0, assistantTurns: 0, toolCalls: 0, userTurns: 0 }
     let countStart = (recStart.count || 0) + 1
     const inTokNow = currentInputTokens(curSrv.events)
     const respNow = curLive.totalResponses || 0
@@ -876,7 +901,7 @@ async function handleFetch(fi, init = {}, keyOverride, getOption, accountRefresh
       const tid = t?.thread?.id
       if (!tid) throw new Error("no thread id")
       const st0 = loadState()
-      st0[skey] = { threadId: tid, name: convName, client: convClient, workdir: convWd, count: 1, responses: 0, inputTokens: 0, at: Date.now(), needsHandoff: false }
+      st0[skey] = { threadId: tid, name: convName, client: convClient, workdir: convWd, count: 1, responses: 0, assistantTurns: 0, toolCalls: 0, userTurns: 0, inputTokens: 0, at: Date.now(), needsHandoff: false }
       saveState(st0)
       srvByThread.set(tid, srv2)
       const p2 = { resolveSocket: null, name: "", arguments: {}, callId: "", notifyTurn: null }
@@ -884,7 +909,7 @@ async function handleFetch(fi, init = {}, keyOverride, getOption, accountRefresh
       const prompt2 = sysPrefix + "以下是已内联的 HANDOFF 内容，请直接按它继续执行（不要重复已完成改动），不要再读取工作区里的 HANDOFF.md 文件；先检查当前工作区状态再继续：\n\n" + ho + "\n\n=== 当前请求 ===\n继续执行未完成的任务"
       curSrv = srv2; curThread = tid; curPending = p2
       curLive = { srv: srv2, threadId: tid, pending: p2, totalResponses: 0, inputTokens: 0, countStart: 1 }
-      recStart = { responses: 0, inputTokens: 0, count: 0 }
+      recStart = { responses: 0, inputTokens: 0, count: 0, assistantTurns: 0, toolCalls: 0, userTurns: 0 }
       countStart = 1
       curSrv.events = []
       log("AUTO-CONTINUE new thread", tid.slice(0, 8), "| handoff chars", ho.length)
@@ -900,10 +925,13 @@ async function handleFetch(fi, init = {}, keyOverride, getOption, accountRefresh
         const newCount = countResponses(curSrv.events)
         const newTok = currentInputTokens(curSrv.events)
         curLive.totalResponses = (curLive.totalResponses || recStart.responses || 0) + newCount
+        curLive.assistantTurns = (curLive.assistantTurns || recStart.assistantTurns || 0) + countAssistant(curSrv.events)
+        curLive.toolCalls = (curLive.toolCalls || recStart.toolCalls || 0) + countToolCalls(curSrv.events)
+        curLive.userTurns = (curLive.userTurns || recStart.userTurns || 0)
         curLive.inputTokens = Math.max(curLive.inputTokens || 0, newTok)
         const reaching = curLive.totalResponses >= respLimit || curLive.inputTokens >= tokenLimit || countStart >= MAX_TURNS_PER_THREAD
         const s2 = loadState()
-        s2[skey] = { threadId: curThread, name: convName, client: convClient, workdir: convWd, count: countStart, responses: curLive.totalResponses, inputTokens: curLive.inputTokens, at: Date.now(), needsHandoff: reaching, ...(recStart.rescue ? { rescue: true } : {}) }
+        s2[skey] = { threadId: curThread, name: convName, client: convClient, workdir: convWd, count: countStart, responses: curLive.totalResponses, assistantTurns: curLive.assistantTurns, toolCalls: curLive.toolCalls, userTurns: curLive.userTurns, inputTokens: curLive.inputTokens, at: Date.now(), needsHandoff: reaching, ...(recStart.rescue ? { rescue: true } : {}) }
         saveState(s2)
         log(proto, wantStream ? "stream" : "json", "| responses", curLive.totalResponses, "| inTok", curLive.inputTokens, "| chars", collectText(curSrv.events).length, reaching ? "| HANDOFF READY" : "")
         if (r.tool) {
@@ -1015,7 +1043,7 @@ async function handleFetch(fi, init = {}, keyOverride, getOption, accountRefresh
   }
   const effectiveCwd = effCwd
   const countStart = doAutoNew ? 1 : (rec.count || 0) + 1
-  const recStart = doAutoNew ? { responses: 0, inputTokens: 0 } : rec
+  const recStart = doAutoNew ? { responses: 0, inputTokens: 0, assistantTurns: 0, toolCalls: 0, userTurns: 0 } : rec
 
   const createLocks = new Map()
   async function withCreateLock(fn) {
@@ -1058,7 +1086,7 @@ async function handleFetch(fi, init = {}, keyOverride, getOption, accountRefresh
       if (!threadId) throw new Error("no thread id")
       // 立即落盘，避免并发请求再开第二个 thread / Pirten 会话
       const st0 = loadState()
-      st0[skey] = { threadId, name: convName, client: convClient, workdir: convWd, count: 0, responses: 0, inputTokens: 0, at: Date.now(), needsHandoff: false }
+      st0[skey] = { threadId, name: convName, client: convClient, workdir: convWd, count: 0, responses: 0, assistantTurns: 0, toolCalls: 0, userTurns: 0, inputTokens: 0, at: Date.now(), needsHandoff: false }
       saveState(st0)
       log("new thread", skey.slice(0, 12), threadId.slice(0, 8))
     }
@@ -1070,10 +1098,13 @@ async function handleFetch(fi, init = {}, keyOverride, getOption, accountRefresh
     // 避免「助手+工具」轮数一直停着不动。
     const turnResponses = usage.responses.size || countResponses(srv.events)
     const totalResponses = recStart.responses + turnResponses
+    const assistantTurns = (recStart.assistantTurns || 0) + countAssistant(srv.events)
+    const toolCalls = (recStart.toolCalls || 0) + countToolCalls(srv.events)
+    const userTurns = (recStart.userTurns || 0) + (userDelta || 0)
     const inputTokens = Math.max(recStart.inputTokens || 0, usage.inputTokens)
     const reaching = totalResponses >= respLimit || inputTokens >= tokenLimit || countStart >= MAX_TURNS_PER_THREAD
     const s2 = loadState()
-    s2[skey] = { threadId, name: convName, client: convClient, workdir: convWd, count: countStart, responses: totalResponses, inputTokens, at: Date.now(), needsHandoff: reaching, ...(recStart.rescue ? { rescue: true } : {}) }
+    s2[skey] = { threadId, name: convName, client: convClient, workdir: convWd, count: countStart, responses: totalResponses, assistantTurns, toolCalls, userTurns, inputTokens, at: Date.now(), needsHandoff: reaching, ...(recStart.rescue ? { rescue: true } : {}) }
     saveState(s2)
     log(proto, wantStream ? "stream" : "json", "| responses", totalResponses, "| inTok", inputTokens, "| chars", collectText(srv.events).length, reaching ? "| HANDOFF READY" : "")
     return { reaching, err: codexError(srv.events) }
