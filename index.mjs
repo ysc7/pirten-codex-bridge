@@ -764,6 +764,7 @@ async function driveTurn({ srv, threadId, pending, prompt, doStart, onDelta }) {
 }
 
 async function handleFetch(fi, init = {}, keyOverride, getOption, accountRefreshToken = "", accountAccessToken = "") {
+  let userDelta = 1
   let body
   try {
     const raw = init.body != null ? (typeof init.body === "string" ? init.body : new TextDecoder().decode(init.body)) : (typeof fi?.text === "function" ? await fi.text() : "")
