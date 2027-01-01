@@ -1217,6 +1217,32 @@ async function handleFetch(fi, init = {}, keyOverride, getOption, accountRefresh
   }
 }
 
+const PIRTEN_ACCOUNT_SCRIPT = path.join(PLUGIN_DIR, "pirten_account.py")
+function runPirtenAccountLogin({ email, password, totp_code }) {
+  return new Promise((resolve) => {
+    const py = process.env.PIRTEN_PYTHON || "python3"
+    const env = { ...process.env }
+    const lib = process.env.PIRTEN_PYTHONPATH || path.join(HOME_DIR, "pirten-pylibs")
+    if (fs.existsSync(lib)) env.PYTHONPATH = lib + (env.PYTHONPATH ? ":" + env.PYTHONPATH : "")
+    let child
+    try {
+      child = spawn(py, [PIRTEN_ACCOUNT_SCRIPT], { env, stdio: ["pipe", "pipe", "pipe"] })
+    } catch (e) { resolve({ ok: false, error: e.message }); return }
+    let out = "", err = ""
+    const timer = setTimeout(() => { try { child.kill() } catch {} ; resolve({ ok: false, error: "登录超时" }) }, 45000)
+    child.stdout.on("data", d => { out += d })
+    child.stderr.on("data", d => { err += d })
+    child.on("error", e => { clearTimeout(timer); resolve({ ok: false, error: e.message }) })
+    child.on("close", () => {
+      clearTimeout(timer)
+      const line = out.trim().split("\n").filter(Boolean).pop() || ""
+      try { resolve(JSON.parse(line)) }
+      catch { resolve({ ok: false, error: "登录脚本无输出" + (err ? ": " + err.slice(0, 200) : "") }) }
+    })
+    child.stdin.end(JSON.stringify({ email, password, totp_code }))
+  })
+}
+
 const PirtenCodexBridgePlugin = async ({ magpie } = {}, pkgOptions = {}) => {
   const opts = pkgOptions && typeof pkgOptions === "object" ? pkgOptions : {}
   log("compress_model option:", typeof opts.compress_model === "string" && opts.compress_model.trim() ? opts.compress_model.trim() : "(default fallback)")
@@ -1229,6 +1255,29 @@ const PirtenCodexBridgePlugin = async ({ magpie } = {}, pkgOptions = {}) => {
   auth: {
     provider: PROVIDER_ID,
     methods: [{
+      type: "api", label: "Pirten 账号登录（邮箱+密码，自动取 API Key）",
+      prompts: [
+        { type: "text", key: "email", message: "Pirten 账号邮箱", placeholder: "you@example.com" },
+        { type: "password", key: "password", message: "Pirten 账号密码（只用于本次登录，不会保存）", placeholder: "密码" },
+        { type: "password", key: "totp_code", message: "两步验证码（未开启 2FA 可留空）", placeholder: "可留空" },
+      ],
+      async authorize(values = {}) {
+        const email = String(values.email || "").trim()
+        const password = String(values.password || "")
+        const totp_code = String(values.totp_code || "").trim()
+        if (!email || !password) return { type: "failed", error: "请填写邮箱和密码" }
+        const r = await runPirtenAccountLogin({ email, password, totp_code })
+        if (!r || !r.ok) return { type: "failed", error: (r && r.error) || "登录失败" }
+        const keys = Array.isArray(r.keys) ? r.keys : []
+        if (!keys.length) return { type: "failed", error: "该账号没有可用的 API Key" }
+        const chosen = keys[0]
+        log("account login ok | key …" + chosen.tail + " | usable", keys.length)
+        const metadata = {}
+        if (r.refresh_token) metadata.pirten_refresh_token = r.refresh_token
+        if (r.user && r.user.email) metadata.pirten_email = r.user.email
+        return { type: "success", key: chosen.key, metadata }
+      },
+    }, {
       type: "api", label: "Pirten API Key（Codex CLI）",
       prompts: [
         { type: "password", key: "apiKey", message: "粘贴 Pirten API Key", placeholder: "sk-…" },
