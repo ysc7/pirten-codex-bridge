@@ -1218,7 +1218,7 @@ async function handleFetch(fi, init = {}, keyOverride, getOption, accountRefresh
 }
 
 const PIRTEN_ACCOUNT_SCRIPT = path.join(PLUGIN_DIR, "pirten_account.py")
-function runPirtenAccountLogin({ email, password, totp_code }) {
+function runPirtenAccountLogin({ email, password, totp_code, auth_token, refresh_token }) {
   return new Promise((resolve) => {
     const py = process.env.PIRTEN_PYTHON || "python3"
     const env = { ...process.env }
@@ -1239,7 +1239,7 @@ function runPirtenAccountLogin({ email, password, totp_code }) {
       try { resolve(JSON.parse(line)) }
       catch { resolve({ ok: false, error: "登录脚本无输出" + (err ? ": " + err.slice(0, 200) : "") }) }
     })
-    child.stdin.end(JSON.stringify({ email, password, totp_code }))
+    child.stdin.end(JSON.stringify({ email, password, totp_code, auth_token, refresh_token }))
   })
 }
 
@@ -1255,6 +1255,26 @@ const PirtenCodexBridgePlugin = async ({ magpie } = {}, pkgOptions = {}) => {
   auth: {
     provider: PROVIDER_ID,
     methods: [{
+      type: "api", label: "Pirten 账号 Token 登录（auth_token / refresh_token，自动取 API Key）",
+      prompts: [
+        { type: "password", key: "auth_token", message: "粘贴浏览器 localStorage 的 auth_token（eyJ… 开头；可留空，只填 refresh_token 也行）", placeholder: "eyJ…" },
+        { type: "password", key: "refresh_token", message: "粘贴 refresh_token（rt_… 开头；可留空，用于刷新 auth_token）", placeholder: "rt_…（可留空）" },
+      ],
+      async authorize(values = {}) {
+        const auth_token = String(values.auth_token || "").trim()
+        const refresh_token = String(values.refresh_token || "").trim()
+        if (!auth_token && !refresh_token) return { type: "failed", error: "请至少填写 auth_token 或 refresh_token" }
+        const r = await runPirtenAccountLogin({ auth_token, refresh_token })
+        if (!r || !r.ok) return { type: "failed", error: (r && r.error) || "Token 登录失败" }
+        const keys = Array.isArray(r.keys) ? r.keys : []
+        if (!keys.length) return { type: "failed", error: "该账号没有可用的 API Key" }
+        const chosen = keys[0]
+        log("token login ok | key …" + chosen.tail + " | usable", keys.length)
+        const metadata = {}
+        if (r.refresh_token) metadata.pirten_refresh_token = r.refresh_token
+        return { type: "success", key: chosen.key, metadata }
+      },
+    }, {
       type: "api", label: "Pirten 账号登录（邮箱+密码，自动取 API Key）",
       prompts: [
         { type: "text", key: "email", message: "Pirten 账号邮箱", placeholder: "you@example.com" },

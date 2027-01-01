@@ -1,15 +1,19 @@
 #!/usr/bin/env python3
 """Pirten account login helper for pirten-codex-bridge.
 
-Reads JSON from stdin: {"email": "...", "password": "...", "totp_code": ""}
+Reads JSON from stdin, either:
+  {"email": "...", "password": "...", "totp_code": ""}
+or:
+  {"auth_token": "eyJ...", "refresh_token": "rt_..."}
 Prints one JSON line:
   {"ok": true, "keys": [{"id":..., "name":..., "key":"sk-...", "tail":"..."}], "user": {...}, "refresh_token": "..."}
   or {"ok": false, "error": "...", "need_2fa": true}
-Passwords are never logged or written to disk.
+Passwords/tokens are never logged or written to disk.
 """
 import json
 import sys
 import time
+from datetime import datetime
 
 try:
     from curl_cffi import requests as cf_requests
@@ -70,8 +74,6 @@ def usable_keys(items):
         exp = item.get("expires_at")
         if exp:
             try:
-                # tolerate ISO strings; if parsing fails, keep key
-                from datetime import datetime
                 s = str(exp).replace("Z", "+00:00")
                 if datetime.fromisoformat(s).timestamp() <= time.time():
                     continue
@@ -86,6 +88,34 @@ def usable_keys(items):
     return out
 
 
+def fetch_keys(session):
+    kr = session.get(API + "/keys?page=1&page_size=100")
+    kraw = kr.json() if kr.content else {}
+    if kr.status_code >= 400:
+        return None, err_msg(kraw, kr.status_code), kr.status_code
+    kdata = unwrap(kraw)
+    items = kdata if isinstance(kdata, list) else (kdata.get("items") if isinstance(kdata, dict) else None)
+    if not isinstance(items, list):
+        items = kraw.get("items") if isinstance(kraw, dict) and isinstance(kraw.get("items"), list) else []
+    keys = usable_keys(items)
+    if not keys:
+        return None, "该账号没有可用的 API Key（未激活/过期/额度用完/分组不可用）", kr.status_code
+    return keys, "", kr.status_code
+
+
+def refresh_session(session, refresh_token):
+    r = session.post(API + "/auth/refresh", json={"refresh_token": refresh_token})
+    raw = r.json() if r.content else {}
+    data = unwrap(raw)
+    if r.status_code >= 400:
+        return None, None, err_msg(raw, r.status_code)
+    access = data.get("access_token") or data.get("token") or data.get("accessToken") or ""
+    next_refresh = data.get("refresh_token") or refresh_token
+    if not access:
+        return None, None, "refresh 未返回 access_token"
+    return access, next_refresh, ""
+
+
 def main():
     try:
         raw_in = sys.stdin.read()
@@ -97,8 +127,11 @@ def main():
     email = str(payload.get("email") or "").strip()
     password = str(payload.get("password") or "")
     totp_code = str(payload.get("totp_code") or "").strip()
-    if not email or not password:
-        print(json.dumps(fail("请填写邮箱和密码"), ensure_ascii=False))
+    auth_token = str(payload.get("auth_token") or "").strip()
+    refresh_token = str(payload.get("refresh_token") or "").strip()
+
+    if not auth_token and not refresh_token and (not email or not password):
+        print(json.dumps(fail("请填写 auth_token 或 refresh_token，或邮箱+密码"), ensure_ascii=False))
         return
 
     headers = {
@@ -109,13 +142,53 @@ def main():
     }
     try:
         s = cf_requests.Session(impersonate=IMPERSONATE, headers=headers, timeout=30)
+        user = {}
+        access = auth_token
+        next_refresh = refresh_token
+
+        # 1) Token mode: use auth_token directly; refresh if expired and refresh_token exists
+        if auth_token or refresh_token:
+            if access:
+                s.headers["authorization"] = "Bearer " + access
+                keys, err, status = fetch_keys(s)
+                if keys:
+                    print(json.dumps({"ok": True, "keys": keys, "user": user, "refresh_token": next_refresh}, ensure_ascii=False))
+                    return
+                # try refresh if auth_token failed
+                if status in (401, 403) and refresh_token:
+                    new_access, next_refresh, rerr = refresh_session(s, refresh_token)
+                    if new_access:
+                        access = new_access
+                        s.headers["authorization"] = "Bearer " + access
+                        keys, err, status = fetch_keys(s)
+                        if keys:
+                            print(json.dumps({"ok": True, "keys": keys, "user": user, "refresh_token": next_refresh}, ensure_ascii=False))
+                            return
+                    else:
+                        print(json.dumps(fail("token 失效且刷新失败: " + rerr), ensure_ascii=False))
+                        return
+                print(json.dumps(fail("读取 API Key 失败: " + err), ensure_ascii=False))
+                return
+            # only refresh_token provided
+            new_access, next_refresh, rerr = refresh_session(s, refresh_token)
+            if not new_access:
+                print(json.dumps(fail("refresh_token 刷新失败: " + rerr), ensure_ascii=False))
+                return
+            s.headers["authorization"] = "Bearer " + new_access
+            keys, err, status = fetch_keys(s)
+            if not keys:
+                print(json.dumps(fail("读取 API Key 失败: " + err), ensure_ascii=False))
+                return
+            print(json.dumps({"ok": True, "keys": keys, "user": user, "refresh_token": next_refresh}, ensure_ascii=False))
+            return
+
+        # 2) Email/password mode (may require Turnstile)
         r = s.post(API + "/auth/login", json={"email": email, "password": password})
         raw = r.json() if r.content else {}
         data = unwrap(raw)
         if r.status_code >= 400:
             print(json.dumps(fail(err_msg(raw, r.status_code)), ensure_ascii=False))
             return
-        # 2FA required?
         temp_token = data.get("temp_token") or (raw.get("temp_token") if isinstance(raw, dict) else "")
         if temp_token:
             if not totp_code:
@@ -129,34 +202,18 @@ def main():
                 return
             data = data2
             raw = raw2
-
         access = data.get("access_token") or data.get("token") or data.get("accessToken") or ""
-        refresh = data.get("refresh_token") or ""
+        next_refresh = data.get("refresh_token") or ""
         user = data.get("user") if isinstance(data.get("user"), dict) else {}
         if not access:
             print(json.dumps(fail("登录未返回 access_token"), ensure_ascii=False))
             return
-
         s.headers["authorization"] = "Bearer " + access
-        kr = s.get(API + "/keys?page=1&page_size=100")
-        kraw = kr.json() if kr.content else {}
-        if kr.status_code >= 400:
-            print(json.dumps(fail("读取 API Key 列表失败: " + err_msg(kraw, kr.status_code)), ensure_ascii=False))
-            return
-        kdata = unwrap(kraw)
-        items = kdata if isinstance(kdata, list) else (kdata.get("items") if isinstance(kdata, dict) else None)
-        if not isinstance(items, list):
-            items = kraw.get("items") if isinstance(kraw, dict) and isinstance(kraw.get("items"), list) else []
-        keys = usable_keys(items)
+        keys, err, status = fetch_keys(s)
         if not keys:
-            print(json.dumps(fail("该账号没有可用的 API Key（未激活/过期/额度用完/分组不可用）"), ensure_ascii=False))
+            print(json.dumps(fail("读取 API Key 列表失败: " + err), ensure_ascii=False))
             return
-        print(json.dumps({
-            "ok": True,
-            "keys": keys,
-            "user": {"id": user.get("id"), "email": user.get("email") or email},
-            "refresh_token": refresh,
-        }, ensure_ascii=False))
+        print(json.dumps({"ok": True, "keys": keys, "user": {"id": user.get("id"), "email": user.get("email") or email}, "refresh_token": next_refresh}, ensure_ascii=False))
     except Exception as e:
         print(json.dumps(fail("请求失败: " + str(e)), ensure_ascii=False))
 
