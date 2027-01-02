@@ -40,22 +40,9 @@
     }
   }
 
-  function render() {
-    app.textContent = "";
-    const d = window.__PIRTEN_DASHBOARD__;
-    if (!d) {
-      app.appendChild(el("div", "empty", "还没有看板数据。请在上方填写 auth_token 和 User-Agent 后保存，等 host 重启后点刷新。"));
-      return;
-    }
-    if (!d.ok) {
-      const c = card("读取失败");
-      c.appendChild(el("div", "msg err", d.error || "未知错误"));
-      app.appendChild(c);
-      return;
-    }
-
+  function renderAccount(d, label) {
     const a = d.account || {};
-    const ac = card("账号");
+    const ac = card(label || (a.email || "账号"));
     ac.appendChild(kv("邮箱", a.email));
     ac.appendChild(kv("用户名", a.username));
     ac.appendChild(kv("余额", a.balance));
@@ -115,6 +102,23 @@
       qc.appendChild(rbox);
     }
     app.appendChild(qc);
+  }
+
+  function render() {
+    app.textContent = "";
+    const d = window.__PIRTEN_DASHBOARD__;
+    if (!d) {
+      app.appendChild(el("div", "empty", "还没有看板数据。请在上方填写 auth_token 和 User-Agent 后保存，等 host 重启后点刷新。"));
+      return;
+    }
+    if (!d.ok) {
+      const c = card("读取失败");
+      c.appendChild(el("div", "msg err", d.error || "未知错误"));
+      app.appendChild(c);
+      return;
+    }
+    const accounts = Array.isArray(d.accounts) ? d.accounts : [d];
+    for (const acc of accounts) renderAccount(acc, (acc.account && acc.account.email) || acc.account_key || "账号");
   }
 
   document.getElementById("reload").onclick = () => location.reload();

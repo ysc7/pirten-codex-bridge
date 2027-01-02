@@ -1267,12 +1267,36 @@ function writeDashboard(obj) {
   } catch (e) { log("dashboard write err", e.message) }
 }
 async function refreshDashboard(opts = {}) {
-  const token = String(opts.dashboard_auth_token || "").trim()
-  const ua = String(opts.dashboard_user_agent || "").trim()
-  if (!token) { writeDashboard({ ok: false, error: "未配置 auth_token，请在「Pirten 看板」填写 Token 和 User-Agent" }); return }
-  const r = await runPirtenScript({ dashboard: true, auth_token: token, user_agent: ua })
-  if (r && r.ok) { writeDashboard(r); log("dashboard refreshed | keys", (r.keys || []).length) }
-  else writeDashboard({ ok: false, error: (r && r.error) || "看板刷新失败" })
+  const optToken = String(opts.dashboard_auth_token || "").trim()
+  const optUa = String(opts.dashboard_user_agent || "").trim()
+  const jobs = []
+  if (optToken) jobs.push({ id: "dashboard", token: optToken, ua: optUa })
+  try {
+    const all = JSON.parse(fs.readFileSync("/config/magpie/plugin-auth.json", "utf8"))
+    for (const [id, v] of Object.entries(all)) {
+      if (!id.startsWith(PROVIDER_ID)) continue
+      const md = v?.metadata || {}
+      const tok = String(md.pirten_access_token || "").trim()
+      if (tok) jobs.push({ id, token: tok, ua: String(md.pirten_user_agent || optUa || "").trim() })
+    }
+  } catch {}
+  // dedupe by token
+  const seen = new Set()
+  const uniq = jobs.filter(j => { if (!j.token || seen.has(j.token)) return false; seen.add(j.token); return true })
+  if (!uniq.length) { writeDashboard({ ok: false, error: "未配置账号 Token，请在供应商页用 Token 登录，或在看板填写 auth_token" }); return }
+  const accounts = []
+  const errors = []
+  for (const j of uniq) {
+    const r = await runPirtenScript({ dashboard: true, auth_token: j.token, user_agent: j.ua })
+    if (r && r.ok) accounts.push({ ...r, account_key: j.id })
+    else errors.push({ id: j.id, error: (r && r.error) || "读取失败" })
+  }
+  if (accounts.length) {
+    writeDashboard({ ok: true, accounts, errors, fetched_at: Date.now() })
+    log("dashboard refreshed | accounts", accounts.length, "| errors", errors.length)
+  } else {
+    writeDashboard({ ok: false, error: errors.map(e => e.error).join("; ") || "看板刷新失败", errors })
+  }
 }
 
 const PirtenCodexBridgePlugin = async ({ magpie } = {}, pkgOptions = {}) => {
@@ -1312,6 +1336,7 @@ const PirtenCodexBridgePlugin = async ({ magpie } = {}, pkgOptions = {}) => {
         const metadata = {}
         if (r.refresh_token) metadata.pirten_refresh_token = r.refresh_token
         if (user_agent) metadata.pirten_user_agent = user_agent
+        if (auth_token) metadata.pirten_access_token = auth_token
         if (r.user && r.user.email) { metadata.email = r.user.email; metadata.pirten_email = r.user.email }
         return { type: "success", key: chosen.key, metadata }
       },
