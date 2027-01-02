@@ -1232,7 +1232,7 @@ function pickPirtenKey(keys) {
 }
 
 const PIRTEN_ACCOUNT_SCRIPT = path.join(PLUGIN_DIR, "pirten_account.py")
-function runPirtenAccountLogin({ email, password, totp_code, auth_token, refresh_token, user_agent }) {
+function runPirtenScript(payload) {
   return new Promise((resolve) => {
     const py = process.env.PIRTEN_PYTHON || "python3"
     const env = { ...process.env }
@@ -1243,7 +1243,7 @@ function runPirtenAccountLogin({ email, password, totp_code, auth_token, refresh
       child = spawn(py, [PIRTEN_ACCOUNT_SCRIPT], { env, stdio: ["pipe", "pipe", "pipe"] })
     } catch (e) { resolve({ ok: false, error: e.message }); return }
     let out = "", err = ""
-    const timer = setTimeout(() => { try { child.kill() } catch {} ; resolve({ ok: false, error: "登录超时" }) }, 45000)
+    const timer = setTimeout(() => { try { child.kill() } catch {} ; resolve({ ok: false, error: "脚本超时" }) }, 45000)
     child.stdout.on("data", d => { out += d })
     child.stderr.on("data", d => { err += d })
     child.on("error", e => { clearTimeout(timer); resolve({ ok: false, error: e.message }) })
@@ -1251,15 +1251,38 @@ function runPirtenAccountLogin({ email, password, totp_code, auth_token, refresh
       clearTimeout(timer)
       const line = out.trim().split("\n").filter(Boolean).pop() || ""
       try { resolve(JSON.parse(line)) }
-      catch { resolve({ ok: false, error: "登录脚本无输出" + (err ? ": " + err.slice(0, 200) : "") }) }
+      catch { resolve({ ok: false, error: "脚本无输出" + (err ? ": " + err.slice(0, 200) : "") }) }
     })
-    child.stdin.end(JSON.stringify({ email, password, totp_code, auth_token, refresh_token, user_agent }))
+    child.stdin.end(JSON.stringify(payload))
   })
+}
+
+function runPirtenAccountLogin(args) { return runPirtenScript(args) }
+
+const DASHBOARD_FILE = path.join(PLUGIN_DIR, "panel", "data.js")
+function writeDashboard(obj) {
+  try {
+    fs.mkdirSync(path.dirname(DASHBOARD_FILE), { recursive: true })
+    fs.writeFileSync(DASHBOARD_FILE, "window.__PIRTEN_DASHBOARD__ = " + JSON.stringify(obj) + ";\n")
+  } catch (e) { log("dashboard write err", e.message) }
+}
+async function refreshDashboard(opts = {}) {
+  const token = String(opts.dashboard_auth_token || "").trim()
+  const ua = String(opts.dashboard_user_agent || "").trim()
+  if (!token) { writeDashboard({ ok: false, error: "未配置 auth_token，请在「Pirten 看板」填写 Token 和 User-Agent" }); return }
+  const r = await runPirtenScript({ dashboard: true, auth_token: token, user_agent: ua })
+  if (r && r.ok) { writeDashboard(r); log("dashboard refreshed | keys", (r.keys || []).length) }
+  else writeDashboard({ ok: false, error: (r && r.error) || "看板刷新失败" })
 }
 
 const PirtenCodexBridgePlugin = async ({ magpie } = {}, pkgOptions = {}) => {
   const opts = pkgOptions && typeof pkgOptions === "object" ? pkgOptions : {}
   log("compress_model option:", typeof opts.compress_model === "string" && opts.compress_model.trim() ? opts.compress_model.trim() : "(default fallback)")
+  try { refreshDashboard(opts).catch(() => {}) } catch {}
+  try {
+    const dwatch = setInterval(() => { refreshDashboard(opts).catch(() => {}) }, 5 * 60 * 1000)
+    dwatch.unref?.()
+  } catch {}
   try {
     const watch = setInterval(() => { ensureProxy().catch(() => {}) }, 60000)
     watch.unref?.()
@@ -1289,6 +1312,7 @@ const PirtenCodexBridgePlugin = async ({ magpie } = {}, pkgOptions = {}) => {
         const metadata = {}
         if (r.refresh_token) metadata.pirten_refresh_token = r.refresh_token
         if (user_agent) metadata.pirten_user_agent = user_agent
+        if (r.user && r.user.email) { metadata.email = r.user.email; metadata.pirten_email = r.user.email }
         return { type: "success", key: chosen.key, metadata }
       },
     }, {
@@ -1311,7 +1335,7 @@ const PirtenCodexBridgePlugin = async ({ magpie } = {}, pkgOptions = {}) => {
         log("account login ok | key …" + chosen.tail + " | usable", keys.length)
         const metadata = {}
         if (r.refresh_token) metadata.pirten_refresh_token = r.refresh_token
-        if (r.user && r.user.email) metadata.pirten_email = r.user.email
+        if (r.user && r.user.email) { metadata.email = r.user.email; metadata.pirten_email = r.user.email }
         return { type: "success", key: chosen.key, metadata }
       },
     }, {

@@ -24,6 +24,13 @@
     "url": "https://github.com/ysc7/pirten-codex-bridge/issues"
   },
   "magpie": {
-    "icon": "https://raw.githubusercontent.com/ysc7/pirten-codex-bridge/main/icon.svg"
+    "icon": "https://raw.githubusercontent.com/ysc7/pirten-codex-bridge/main/icon.svg",
+    "panels": [
+      {
+        "slot": "provider",
+        "file": "panel/index.html",
+        "title": "Pirten 看板"
+      }
+    ]
   }
 }

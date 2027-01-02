@@ -48,6 +48,19 @@ def err_msg(raw, status=0):
     return "HTTP " + str(status)
 
 
+def email_from_jwt(token):
+    try:
+        import base64
+        parts = str(token).split(".")
+        if len(parts) < 2:
+            return ""
+        pad = "=" * ((4 - len(parts[1]) % 4) % 4)
+        data = json.loads(base64.urlsafe_b64decode(parts[1] + pad).decode("utf-8", "ignore"))
+        return str(data.get("email") or "")
+    except Exception:
+        return ""
+
+
 def usable_keys(items):
     out = []
     for item in items or []:
@@ -154,12 +167,72 @@ def main():
         access = auth_token
         next_refresh = refresh_token
 
+        # 0) Dashboard mode: fetch account, keys, quality
+        if payload.get("dashboard"):
+            if not auth_token:
+                print(json.dumps(fail("缺少 auth_token"), ensure_ascii=False))
+                return
+            s.headers["authorization"] = "Bearer " + auth_token
+            me_r = s.get(API + "/auth/me")
+            me_raw = me_r.json() if me_r.content else {}
+            if me_r.status_code >= 400:
+                hint = "（请填写与登录浏览器一致的 User-Agent）" if "SESSION_BINDING" in str(me_raw) or "fingerprint" in str(me_raw).lower() else ""
+                print(json.dumps(fail(err_msg(me_raw, me_r.status_code) + hint), ensure_ascii=False))
+                return
+            me = unwrap(me_raw)
+            kr = s.get(API + "/keys?page=1&page_size=100")
+            kraw = kr.json() if kr.content else {}
+            if kr.status_code >= 400:
+                print(json.dumps(fail("读取 Key 列表失败: " + err_msg(kraw, kr.status_code)), ensure_ascii=False))
+                return
+            kdata = unwrap(kraw)
+            items = kdata if isinstance(kdata, list) else (kdata.get("items") if isinstance(kdata, dict) else None)
+            if not isinstance(items, list):
+                items = kraw.get("items") if isinstance(kraw, dict) and isinstance(kraw.get("items"), list) else []
+            keys_all = []
+            for item in items:
+                if not isinstance(item, dict):
+                    continue
+                key = str(item.get("key") or "")
+                keys_all.append({
+                    "id": item.get("id"),
+                    "name": item.get("name") or "",
+                    "key": key,
+                    "tail": key[-4:] if key else "",
+                    "status": item.get("status"),
+                    "group_id": item.get("group_id"),
+                    "quota": item.get("quota"),
+                    "quota_used": item.get("quota_used"),
+                    "expires_at": item.get("expires_at"),
+                })
+            qr = s.get(BASE + "/contribute/quality")
+            qraw = qr.json() if qr.content else {}
+            qout = {}
+            if qr.status_code < 400 and isinstance(qraw, dict):
+                qout = {
+                    "quota": qraw.get("quota"),
+                    "personal_4q": qraw.get("personal_4q"),
+                    "summary": qraw.get("summary"),
+                    "recent": [
+                        {k: r.get(k) for k in ("judged_at", "recorded_at", "verdict", "user_turns", "assistant_turns", "reason_code", "reason_label", "reason_hint", "adoption", "deadline")}
+                        for r in (qraw.get("recent") or []) if isinstance(r, dict)
+                    ],
+                    "retractable": [
+                        {k: r.get(k) for k in ("judged_at", "recorded_at", "verdict", "user_turns", "assistant_turns", "reason_code", "reason_label", "reason_hint", "adoption", "deadline")}
+                        for r in (qraw.get("retractable") or []) if isinstance(r, dict)
+                    ],
+                }
+            account = {k: me.get(k) for k in ("id", "email", "username", "role", "balance", "frozen_balance", "concurrency", "status", "allowed_groups", "last_active_at", "created_at")}
+            print(json.dumps({"ok": True, "account": account, "keys": keys_all, "quality": qout, "fetched_at": int(time.time() * 1000)}, ensure_ascii=False))
+            return
+
         # 1) Token mode: use auth_token directly; refresh if expired and refresh_token exists
         if auth_token or refresh_token:
             if access:
                 s.headers["authorization"] = "Bearer " + access
                 keys, err, status = fetch_keys(s)
                 if keys:
+                    user = {"email": email_from_jwt(access)}
                     print(json.dumps({"ok": True, "keys": keys, "user": user, "refresh_token": next_refresh}, ensure_ascii=False))
                     return
                 # try refresh if auth_token failed
@@ -170,6 +243,7 @@ def main():
                         s.headers["authorization"] = "Bearer " + access
                         keys, err, status = fetch_keys(s)
                         if keys:
+                            user = {"email": email_from_jwt(access)}
                             print(json.dumps({"ok": True, "keys": keys, "user": user, "refresh_token": next_refresh}, ensure_ascii=False))
                             return
                     else:
