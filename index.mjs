@@ -1217,8 +1217,22 @@ async function handleFetch(fi, init = {}, keyOverride, getOption, accountRefresh
   }
 }
 
+function readExistingPirtenKeys() {
+  try {
+    const all = JSON.parse(fs.readFileSync("/config/magpie/plugin-auth.json", "utf8"))
+    return new Set(Object.entries(all).filter(([k]) => k.startsWith(PROVIDER_ID)).map(([, v]) => v?.key).filter(Boolean))
+  } catch { return new Set() }
+}
+function pickPirtenKey(keys) {
+  const existing = readExistingPirtenKeys()
+  const hit = keys.find(k => existing.has(k.key))
+  if (hit) return hit
+  const openai = keys.find(k => /openai|codex|gpt|通用/i.test(k.name || "") && !/gemini/i.test(k.name || ""))
+  return openai || keys[0]
+}
+
 const PIRTEN_ACCOUNT_SCRIPT = path.join(PLUGIN_DIR, "pirten_account.py")
-function runPirtenAccountLogin({ email, password, totp_code, auth_token, refresh_token }) {
+function runPirtenAccountLogin({ email, password, totp_code, auth_token, refresh_token, user_agent }) {
   return new Promise((resolve) => {
     const py = process.env.PIRTEN_PYTHON || "python3"
     const env = { ...process.env }
@@ -1239,7 +1253,7 @@ function runPirtenAccountLogin({ email, password, totp_code, auth_token, refresh
       try { resolve(JSON.parse(line)) }
       catch { resolve({ ok: false, error: "登录脚本无输出" + (err ? ": " + err.slice(0, 200) : "") }) }
     })
-    child.stdin.end(JSON.stringify({ email, password, totp_code, auth_token, refresh_token }))
+    child.stdin.end(JSON.stringify({ email, password, totp_code, auth_token, refresh_token, user_agent }))
   })
 }
 
@@ -1258,20 +1272,23 @@ const PirtenCodexBridgePlugin = async ({ magpie } = {}, pkgOptions = {}) => {
       type: "api", label: "Pirten 账号 Token 登录（auth_token / refresh_token，自动取 API Key）",
       prompts: [
         { type: "password", key: "auth_token", message: "粘贴浏览器 localStorage 的 auth_token（eyJ… 开头；可留空，只填 refresh_token 也行）", placeholder: "eyJ…" },
+        { type: "text", key: "user_agent", message: "粘贴浏览器 navigator.userAgent（会话绑定需要，必须与登录浏览器一致）", placeholder: "Mozilla/5.0 ..." },
         { type: "password", key: "refresh_token", message: "粘贴 refresh_token（rt_… 开头；可留空，用于刷新 auth_token）", placeholder: "rt_…（可留空）" },
       ],
       async authorize(values = {}) {
         const auth_token = String(values.auth_token || "").trim()
         const refresh_token = String(values.refresh_token || "").trim()
+        const user_agent = String(values.user_agent || "").trim()
         if (!auth_token && !refresh_token) return { type: "failed", error: "请至少填写 auth_token 或 refresh_token" }
-        const r = await runPirtenAccountLogin({ auth_token, refresh_token })
+        const r = await runPirtenAccountLogin({ auth_token, refresh_token, user_agent })
         if (!r || !r.ok) return { type: "failed", error: (r && r.error) || "Token 登录失败" }
         const keys = Array.isArray(r.keys) ? r.keys : []
         if (!keys.length) return { type: "failed", error: "该账号没有可用的 API Key" }
-        const chosen = keys[0]
+        const chosen = pickPirtenKey(keys)
         log("token login ok | key …" + chosen.tail + " | usable", keys.length)
         const metadata = {}
         if (r.refresh_token) metadata.pirten_refresh_token = r.refresh_token
+        if (user_agent) metadata.pirten_user_agent = user_agent
         return { type: "success", key: chosen.key, metadata }
       },
     }, {
@@ -1290,7 +1307,7 @@ const PirtenCodexBridgePlugin = async ({ magpie } = {}, pkgOptions = {}) => {
         if (!r || !r.ok) return { type: "failed", error: (r && r.error) || "登录失败" }
         const keys = Array.isArray(r.keys) ? r.keys : []
         if (!keys.length) return { type: "failed", error: "该账号没有可用的 API Key" }
-        const chosen = keys[0]
+        const chosen = pickPirtenKey(keys)
         log("account login ok | key …" + chosen.tail + " | usable", keys.length)
         const metadata = {}
         if (r.refresh_token) metadata.pirten_refresh_token = r.refresh_token

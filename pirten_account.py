@@ -127,8 +127,14 @@ def main():
     email = str(payload.get("email") or "").strip()
     password = str(payload.get("password") or "")
     totp_code = str(payload.get("totp_code") or "").strip()
-    auth_token = str(payload.get("auth_token") or "").strip()
-    refresh_token = str(payload.get("refresh_token") or "").strip()
+    auth_token = str(payload.get("auth_token") or "").strip().strip('"').strip("'")
+    refresh_token = str(payload.get("refresh_token") or "").strip().strip('"').strip("'")
+    user_agent = str(payload.get("user_agent") or "").strip().strip('"').strip("'")
+    # 防止把 refresh_token 填到 auth_token 栏（或反过来）
+    if auth_token.startswith("rt_") and not refresh_token:
+        refresh_token, auth_token = auth_token, ""
+    if refresh_token.startswith("eyJ") and not auth_token:
+        auth_token, refresh_token = refresh_token, ""
 
     if not auth_token and not refresh_token and (not email or not password):
         print(json.dumps(fail("请填写 auth_token 或 refresh_token，或邮箱+密码"), ensure_ascii=False))
@@ -140,6 +146,8 @@ def main():
         "origin": BASE,
         "referer": BASE + "/login",
     }
+    if user_agent:
+        headers["user-agent"] = user_agent
     try:
         s = cf_requests.Session(impersonate=IMPERSONATE, headers=headers, timeout=30)
         user = {}
@@ -165,7 +173,7 @@ def main():
                             print(json.dumps({"ok": True, "keys": keys, "user": user, "refresh_token": next_refresh}, ensure_ascii=False))
                             return
                     else:
-                        print(json.dumps(fail("token 失效且刷新失败: " + rerr), ensure_ascii=False))
+                        print(json.dumps(fail(f"auth_token 请求失败（{err}），refresh_token 刷新失败（{rerr}）"), ensure_ascii=False))
                         return
                 print(json.dumps(fail("读取 API Key 失败: " + err), ensure_ascii=False))
                 return
@@ -211,7 +219,8 @@ def main():
         s.headers["authorization"] = "Bearer " + access
         keys, err, status = fetch_keys(s)
         if not keys:
-            print(json.dumps(fail("读取 API Key 列表失败: " + err), ensure_ascii=False))
+            hint = "（请填写与登录浏览器一致的 User-Agent）" if "SESSION_BINDING" in str(err) or "fingerprint" in str(err).lower() else ""
+            print(json.dumps(fail("读取 API Key 列表失败: " + err + hint), ensure_ascii=False))
             return
         print(json.dumps({"ok": True, "keys": keys, "user": {"id": user.get("id"), "email": user.get("email") or email}, "refresh_token": next_refresh}, ensure_ascii=False))
     except Exception as e:
