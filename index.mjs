@@ -1338,6 +1338,7 @@ const PirtenCodexBridgePlugin = async ({ magpie } = {}, pkgOptions = {}) => {
         if (user_agent) metadata.pirten_user_agent = user_agent
         if (auth_token) metadata.pirten_access_token = auth_token
         if (r.user && r.user.email) { metadata.email = r.user.email; metadata.pirten_email = r.user.email }
+        setTimeout(() => { refreshDashboard(opts).catch(() => {}) }, 1500)
         return { type: "success", key: chosen.key, metadata }
       },
     }, {
